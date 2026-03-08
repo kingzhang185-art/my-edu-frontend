@@ -1,0 +1,123 @@
+@import "tailwindcss";
+
+:root {
+  --brand-blue: #2563eb;
+  --brand-blue-dark: #1d4ed8;
+  --brand-purple: #7c3aed;
+  --surface: #ffffff;
+  --page-bg: #f9fafb;
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --border: #e5e7eb;
+  --radius-xl: 1rem;
+  --radius-lg: 0.75rem;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--page-bg);
+  color: var(--text-primary);
+  font-family: "Sora", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+.btn-primary {
+  border-radius: var(--radius-lg);
+  background: var(--brand-blue);
+  color: #fff;
+  padding: 0.72rem 1rem;
+  font-weight: 600;
+  transition: background-color 160ms ease;
+}
+
+.btn-primary:hover:enabled {
+  background: var(--brand-blue-dark);
+}
+
+.btn-primary:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.btn-secondary {
+  border-radius: var(--radius-lg);
+  background: #f3f4f6;
+  color: #374151;
+  padding: 0.72rem 1rem;
+  font-weight: 500;
+  transition: background-color 160ms ease;
+}
+
+.btn-secondary:hover {
+  background: #e5e7eb;
+}
+
+.btn-outline {
+  border: 1px solid var(--brand-blue);
+  border-radius: var(--radius-lg);
+  color: var(--brand-blue);
+  background: #fff;
+  padding: 0.6rem 1rem;
+  font-weight: 500;
+}
+
+.btn-outline:hover {
+  background: #eff6ff;
+}
+
+.btn-chip {
+  border-radius: 999px;
+  border: 1px solid #e5e7eb;
+  background: #fff;
+  color: #374151;
+  padding: 0.38rem 0.85rem;
+  font-size: 0.82rem;
+}
+
+.btn-chip:hover {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.input-base {
+  width: 100%;
+  border-radius: var(--radius-lg);
+  border: 1px solid #d1d5db;
+  background: #fff;
+  padding: 0.75rem 0.9rem;
+  color: #111827;
+}
+
+.input-base:focus {
+  border-color: #3b82f6;
+  outline: none;
+}
+
+.card-base {
+  border-radius: var(--radius-xl);
+  border: 1px solid #e5e7eb;
+  background: #fff;
+  box-shadow: 0 8px 26px rgba(15, 23, 42, 0.06);
+}
+
+.sidebar-nav-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  text-align: left;
+}
+
+.sidebar-nav-item:hover {
+  background: #f3f4f6;
+  color: #111827;
+}
