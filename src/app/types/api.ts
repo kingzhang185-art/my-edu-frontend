@@ -12,11 +12,37 @@ export interface CourseProjectResponse {
   grade: string;
   duration: number;
   stage: string;
+  selected_option_id?: string | null;
+}
+
+export interface CourseListItemResponse {
+  id: string;
+  topic: string;
+  grade: string;
+  stage: string;
+  updated_at: string;
+}
+
+export interface UpdateCoursePayload {
+  topic?: string;
+  subject?: string;
+  grade?: string;
+  duration?: number;
 }
 
 export interface ChatResponse {
   assistant_reply: string;
   next_question?: string;
+}
+
+export interface MessageItemResponse {
+  role: "user" | "assistant";
+  content: string;
+  created_at: string;
+}
+
+export interface MessageListResponse {
+  items: MessageItemResponse[];
 }
 
 export interface PlanOptionItemResponse {

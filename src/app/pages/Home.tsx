@@ -80,8 +80,7 @@ export default function HomePage() {
       });
       navigate(`/workspace/${created.id}?topic=${encodeURIComponent(normalizedTopic)}`);
     } catch {
-      setErrorText("后端暂不可用，已切换到演示模式");
-      navigate(`/workspace/demo?topic=${encodeURIComponent(normalizedTopic)}`);
+      setErrorText("后端接口调用失败，请检查服务状态后重试");
     } finally {
       setLoading(false);
     }

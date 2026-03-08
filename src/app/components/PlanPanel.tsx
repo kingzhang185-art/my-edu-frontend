@@ -7,6 +7,7 @@ type PlanPanelProps = {
   onUpdateCourseName: (name: string) => Promise<void>;
   onToggleDeliverable: (deliverableId: string) => Promise<void>;
   onOpenResult: () => void;
+  onExportWord: () => Promise<void>;
 };
 
 const tabs = ["课程方案", "输出清单", "素材需求", "最终结果"] as const;
@@ -59,7 +60,13 @@ function MaterialCard({ item }: { item: MaterialNeed }) {
   );
 }
 
-export default function PlanPanel({ data, onUpdateCourseName, onToggleDeliverable, onOpenResult }: PlanPanelProps) {
+export default function PlanPanel({
+  data,
+  onUpdateCourseName,
+  onToggleDeliverable,
+  onOpenResult,
+  onExportWord,
+}: PlanPanelProps) {
   const [activeTab, setActiveTab] = useState<TabType>("课程方案");
   const [isEditing, setIsEditing] = useState(false);
   const [courseName, setCourseName] = useState(data.topic);
@@ -197,7 +204,7 @@ export default function PlanPanel({ data, onUpdateCourseName, onToggleDeliverabl
 
       {activeTab === "最终结果" && (
         <div className="space-y-2 border-t border-[var(--border)] p-4">
-          <button type="button" className="btn-primary w-full">
+          <button type="button" className="btn-primary w-full" onClick={() => void onExportWord()}>
             导出 Word
           </button>
           <button type="button" className="btn-secondary w-full" onClick={onOpenResult}>

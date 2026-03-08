@@ -4,25 +4,23 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import ChatPanel from "../components/ChatPanel";
 import PlanPanel from "../components/PlanPanel";
 import Sidebar from "../components/Sidebar";
-import {
-  addClarificationMessages,
-  createStaticWorkspaceData,
-  defaultTopicByCourseId,
-  mapPlanOptionsFromApi,
-  selectedApproachTitle,
-  staticRecentCourses,
-} from "../mock/staticData";
+import { mapPlanOptionsFromApi, staticDeliverables, staticMaterials } from "../mock/staticData";
 import {
   ApiClientError,
   confirmPlan,
   createPlanOptions,
+  exportCourse,
   generateLessonPlan,
   getCourse,
   getLatestDeliverable,
+  listCourses,
+  listMessages,
   pollTaskUntilDone,
   sendChat,
+  updateCourse,
 } from "../services/api";
-import type { Message, PlanOption, WorkspaceData } from "../types/course";
+import type { CourseListItemResponse, MessageItemResponse } from "../types/api";
+import type { CourseStatus, Message, PlanOption, WorkspaceData } from "../types/course";
 
 const pendingGenerationSteps = ["教案设计生成中", "PPT 大纲生成中", "练习题生成中", "板书设计生成中", "教学素材需求拆解中"];
 const successGenerationSteps = [
@@ -32,6 +30,13 @@ const successGenerationSteps = [
   "✓ 板书设计生成完成",
   "✓ 教学素材需求拆解完成",
 ];
+
+let messageIdSeed = 1000;
+
+function nextMessageId(): number {
+  messageIdSeed += 1;
+  return messageIdSeed;
+}
 
 function toDurationLabel(duration: number): string {
   return `${duration} 分钟`;
@@ -55,9 +60,34 @@ function stageToStep(stage: string): number {
   }
 }
 
+function stageToTaskStatus(stage: string): WorkspaceData["taskStatus"] {
+  switch (stage) {
+    case "generating":
+      return "pending";
+    case "reviewed":
+      return "success";
+    default:
+      return "idle";
+  }
+}
+
+function stageToRecentStatus(stage: string): CourseStatus {
+  switch (stage) {
+    case "reviewed":
+      return "已完成";
+    case "generating":
+      return "生成中";
+    case "options_ready":
+    case "plan_confirmed":
+      return "方案确认";
+    default:
+      return "澄清中";
+  }
+}
+
 function createMessage(payload: Omit<Message, "id" | "timestamp">): Message {
   return {
-    id: Date.now() + Math.floor(Math.random() * 1000),
+    id: nextMessageId(),
     timestamp: new Date(),
     ...payload,
   };
@@ -70,66 +100,147 @@ function toErrorMessage(error: unknown): string {
   return "请求失败，请检查后端服务后重试";
 }
 
+function formatRecentUpdatedAt(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "刚刚";
+  }
+  const diffMs = Date.now() - date.getTime();
+  if (diffMs < 60_000) {
+    return "刚刚";
+  }
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) {
+    return `${mins} 分钟前`;
+  }
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) {
+    return `${hours} 小时前`;
+  }
+  const days = Math.floor(hours / 24);
+  return `${days} 天前`;
+}
+
+function mapRecentCourses(items: CourseListItemResponse[]): WorkspaceData["recentCourses"] {
+  return items.map((item) => ({
+    id: item.id,
+    name: item.topic,
+    grade: item.grade,
+    status: stageToRecentStatus(item.stage),
+    updatedAt: formatRecentUpdatedAt(item.updated_at),
+  }));
+}
+
+function mapHistoryMessages(items: MessageItemResponse[]): Message[] {
+  return items.map((item) => ({
+    id: nextMessageId(),
+    type: item.role === "user" ? "user" : "ai",
+    content: item.content,
+    timestamp: new Date(item.created_at),
+  }));
+}
+
+function createInitialWorkspaceData(courseId: string, topic: string): WorkspaceData {
+  return {
+    courseId,
+    topic,
+    currentStage: 0,
+    taskStatus: "idle",
+    courseInfo: {
+      grade: "",
+      subject: "",
+      duration: "",
+      audience: "待补充",
+      objectives: "待补充",
+      keyPoints: "待补充",
+      difficulty: "待补充",
+      approach: "待选择",
+    },
+    options: [],
+    selectedOptionId: null,
+    messages: [],
+    recentCourses: [],
+    deliverables: staticDeliverables.map((item) => ({ ...item })),
+    materials: staticMaterials.map((item) => ({ ...item })),
+    generationSteps: [],
+  };
+}
+
+function shouldHydrateOptions(stage: string): boolean {
+  return ["options_ready", "plan_confirmed", "generating", "generated", "reviewed"].includes(stage);
+}
+
 export default function WorkspacePage() {
   const navigate = useNavigate();
   const { courseId } = useParams();
   const [searchParams] = useSearchParams();
 
-  const resolvedCourseId = courseId ?? "demo";
+  const resolvedCourseId = courseId ?? "";
   const topicFromQuery = searchParams.get("topic") ?? "";
-  const fallbackTopic = defaultTopicByCourseId(resolvedCourseId);
 
-  const [data, setData] = useState<WorkspaceData>(() =>
-    createStaticWorkspaceData(resolvedCourseId, topicFromQuery || fallbackTopic),
-  );
+  const [data, setData] = useState<WorkspaceData>(() => createInitialWorkspaceData(resolvedCourseId, topicFromQuery));
   const [input, setInput] = useState("");
   const [isTyping, setIsTyping] = useState(false);
   const [isPlanDrawerOpen, setIsPlanDrawerOpen] = useState(false);
   const [isBootstrapping, setIsBootstrapping] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
-  const isRemoteCourse = resolvedCourseId !== "demo";
-  const [apiEnabled, setApiEnabled] = useState(isRemoteCourse);
 
   useEffect(() => {
     let cancelled = false;
-    const topic = topicFromQuery || fallbackTopic;
-    setData(createStaticWorkspaceData(resolvedCourseId, topic));
-    setErrorText(null);
-    setApiEnabled(isRemoteCourse);
 
-    if (!isRemoteCourse) {
+    if (!resolvedCourseId) {
+      navigate("/");
       return () => {
         cancelled = true;
       };
     }
 
+    const baseTopic = topicFromQuery || "未命名课程";
+    setData(createInitialWorkspaceData(resolvedCourseId, baseTopic));
+    setErrorText(null);
+
     async function bootstrapRemoteCourse() {
       setIsBootstrapping(true);
       try {
-        const course = await getCourse(resolvedCourseId);
+        const [course, history, recent] = await Promise.all([
+          getCourse(resolvedCourseId),
+          listMessages(resolvedCourseId),
+          listCourses(20),
+        ]);
         if (cancelled) return;
 
-        const nextTopic = course.topic || topic;
-        const base = createStaticWorkspaceData(resolvedCourseId, nextTopic);
-        setApiEnabled(true);
-        setData({
-          ...base,
-          options: [],
+        let options: PlanOption[] = [];
+        if (shouldHydrateOptions(course.stage)) {
+          try {
+            const optionsResponse = await createPlanOptions(resolvedCourseId);
+            options = mapPlanOptionsFromApi(optionsResponse.items);
+          } catch {
+            options = [];
+          }
+        }
+
+        const historyMessages = mapHistoryMessages(history.items);
+        setData((prev) => ({
+          ...prev,
+          courseId: course.id,
+          topic: course.topic,
           currentStage: stageToStep(course.stage),
-          taskStatus: course.stage === "generating" ? "pending" : course.stage === "reviewed" ? "success" : "idle",
-          generationSteps: course.stage === "reviewed" ? successGenerationSteps : [],
+          taskStatus: stageToTaskStatus(course.stage),
+          generationSteps: course.stage === "reviewed" ? successGenerationSteps : course.stage === "generating" ? pendingGenerationSteps : [],
           courseInfo: {
-            ...base.courseInfo,
+            ...prev.courseInfo,
             grade: course.grade,
             subject: course.subject,
             duration: toDurationLabel(course.duration),
           },
-        });
+          messages: historyMessages,
+          options,
+          selectedOptionId: course.selected_option_id ?? null,
+          recentCourses: mapRecentCourses(recent),
+        }));
       } catch (error) {
         if (cancelled) return;
-        setApiEnabled(false);
-        setErrorText(`${toErrorMessage(error)}，已切换到演示模式`);
-        setData(createStaticWorkspaceData("demo", topic));
+        setErrorText(toErrorMessage(error));
       } finally {
         if (!cancelled) {
           setIsBootstrapping(false);
@@ -141,7 +252,7 @@ export default function WorkspacePage() {
     return () => {
       cancelled = true;
     };
-  }, [fallbackTopic, isRemoteCourse, resolvedCourseId, topicFromQuery]);
+  }, [navigate, resolvedCourseId, topicFromQuery]);
 
   const selectedOption = useMemo(
     () => data.options.find((item) => item.id === data.selectedOptionId) ?? null,
@@ -162,18 +273,10 @@ export default function WorkspacePage() {
       messages: [...prev.messages, userMessage],
     }));
 
-    if (!apiEnabled) {
-      setData((prev) => ({
-        ...prev,
-        currentStage: Math.max(prev.currentStage, 1),
-        messages: addClarificationMessages(prev.messages),
-      }));
-      setIsTyping(false);
-      return;
-    }
-
     try {
       const chat = await sendChat(resolvedCourseId, normalizedInput);
+      const shouldRequestOptions = data.options.length === 0;
+
       setData((prev) => ({
         ...prev,
         currentStage: Math.max(prev.currentStage, 1),
@@ -184,7 +287,7 @@ export default function WorkspacePage() {
         ],
       }));
 
-      if (data.options.length === 0) {
+      if (shouldRequestOptions) {
         const optionsResponse = await createPlanOptions(resolvedCourseId);
         const options = mapPlanOptionsFromApi(optionsResponse.items);
         setData((prev) => ({
@@ -205,7 +308,7 @@ export default function WorkspacePage() {
       setErrorText(toErrorMessage(error));
       setData((prev) => ({
         ...prev,
-        messages: [...prev.messages, createMessage({ type: "ai", content: "接口调用失败，您可以继续在演示模式下体验。", })],
+        messages: [...prev.messages, createMessage({ type: "ai", content: "接口调用失败，请稍后重试。" })],
       }));
     } finally {
       setIsTyping(false);
@@ -213,28 +316,6 @@ export default function WorkspacePage() {
   };
 
   const handleSelectOption = async (option: PlanOption) => {
-    if (!apiEnabled) {
-      setData((prev) => ({
-        ...prev,
-        selectedOptionId: option.id,
-        currentStage: Math.max(prev.currentStage, 2),
-        courseInfo: {
-          ...prev.courseInfo,
-          approach: selectedApproachTitle(option.id),
-        },
-        messages: [
-          ...prev.messages,
-          {
-            id: Date.now(),
-            type: "user",
-            content: `我选择 ${option.title}`,
-            timestamp: new Date(),
-          },
-        ],
-      }));
-      return;
-    }
-
     setErrorText(null);
     try {
       const updatedCourse = await confirmPlan(resolvedCourseId, { option_id: option.id });
@@ -249,10 +330,7 @@ export default function WorkspacePage() {
           subject: updatedCourse.subject,
           duration: toDurationLabel(updatedCourse.duration),
         },
-        messages: [
-          ...prev.messages,
-          createMessage({ type: "user", content: `我选择 ${option.title}` }),
-        ],
+        messages: [...prev.messages, createMessage({ type: "user", content: `我选择 ${option.title}` })],
       }));
     } catch (error) {
       setErrorText(toErrorMessage(error));
@@ -261,25 +339,6 @@ export default function WorkspacePage() {
 
   const handleConfirmGenerate = async () => {
     if (!data.selectedOptionId) return;
-
-    if (!apiEnabled) {
-      setData((prev) => ({
-        ...prev,
-        taskStatus: "success",
-        currentStage: 4,
-        generationSteps: successGenerationSteps,
-        messages: [
-          ...prev.messages,
-          {
-            id: Date.now(),
-            type: "ai",
-            content: "太好了！我将基于这个方案为您生成完整的教学内容，已全部完成。",
-            timestamp: new Date(),
-          },
-        ],
-      }));
-      return;
-    }
 
     setData((prev) => ({
       ...prev,
@@ -300,10 +359,7 @@ export default function WorkspacePage() {
           taskStatus: "success",
           currentStage: 4,
           generationSteps: successGenerationSteps,
-          messages: [
-            ...prev.messages,
-            createMessage({ type: "ai", content: "已完成生成并通过质检，您现在可以查看结果并导出。" }),
-          ],
+          messages: [...prev.messages, createMessage({ type: "ai", content: "已完成生成并通过质检，您现在可以查看结果并导出。" })],
         }));
         return;
       }
@@ -312,10 +368,7 @@ export default function WorkspacePage() {
         ...prev,
         taskStatus: "idle",
         generationSteps: [],
-        messages: [
-          ...prev.messages,
-          createMessage({ type: "ai", content: "生成任务失败，请调整方案后重试。" }),
-        ],
+        messages: [...prev.messages, createMessage({ type: "ai", content: "生成任务失败，请调整方案后重试。" })],
       }));
     } catch (error) {
       setErrorText(toErrorMessage(error));
@@ -333,26 +386,42 @@ export default function WorkspacePage() {
       return;
     }
 
-    const nextTopic = defaultTopicByCourseId(id);
-    if (id.startsWith("course_")) {
-      navigate(`/workspace/demo?topic=${encodeURIComponent(nextTopic)}`);
-      return;
-    }
-
-    navigate(`/workspace/${id}?topic=${encodeURIComponent(nextTopic)}`);
+    navigate(`/workspace/${id}`);
   };
 
   const handleUpdateCourseName = async (name: string) => {
-    setData((prev) => ({ ...prev, topic: name }));
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === data.topic) return;
+
+    setErrorText(null);
+    try {
+      const updated = await updateCourse(resolvedCourseId, { topic: trimmed });
+      const recent = await listCourses(20);
+      setData((prev) => ({
+        ...prev,
+        topic: updated.topic,
+        recentCourses: mapRecentCourses(recent),
+      }));
+    } catch (error) {
+      setErrorText(toErrorMessage(error));
+    }
   };
 
   const handleToggleDeliverable = async (deliverableId: string) => {
     setData((prev) => ({
       ...prev,
-      deliverables: prev.deliverables.map((item) =>
-        item.id === deliverableId ? { ...item, checked: !item.checked } : item,
-      ),
+      deliverables: prev.deliverables.map((item) => (item.id === deliverableId ? { ...item, checked: !item.checked } : item)),
     }));
+  };
+
+  const handleExportWord = async () => {
+    setErrorText(null);
+    try {
+      const exported = await exportCourse(resolvedCourseId, "word");
+      window.open(exported.download_url, "_blank", "noopener,noreferrer");
+    } catch (error) {
+      setErrorText(toErrorMessage(error));
+    }
   };
 
   return (
@@ -392,7 +461,7 @@ export default function WorkspacePage() {
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="hidden lg:block">
-          <Sidebar courses={staticRecentCourses} onOpenCourse={handleOpenCourse} />
+          <Sidebar courses={data.recentCourses} onOpenCourse={handleOpenCourse} />
         </div>
 
         <div className="flex min-w-0 flex-1 flex-col">
@@ -425,6 +494,7 @@ export default function WorkspacePage() {
             onUpdateCourseName={handleUpdateCourseName}
             onToggleDeliverable={handleToggleDeliverable}
             onOpenResult={() => navigate(`/results/${data.courseId}?topic=${encodeURIComponent(data.topic)}`)}
+            onExportWord={handleExportWord}
           />
         </div>
       </div>
@@ -445,6 +515,7 @@ export default function WorkspacePage() {
               onUpdateCourseName={handleUpdateCourseName}
               onToggleDeliverable={handleToggleDeliverable}
               onOpenResult={() => navigate(`/results/${data.courseId}?topic=${encodeURIComponent(data.topic)}`)}
+              onExportWord={handleExportWord}
             />
           </div>
         </div>

@@ -15,9 +15,9 @@ import {
 import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { createStaticResultData } from "../mock/staticData";
-import { ApiClientError, exportCourse, getCourse, getLatestDeliverable } from "../services/api";
+import { ApiClientError, exportCourse, getCourse, getLatestDeliverable, regenerateDeliverableSection } from "../services/api";
 import type { LessonPlanPayload } from "../types/api";
-import type { ContentModule } from "../types/course";
+import type { ContentModule, ResultData } from "../types/course";
 
 function resolveIcon(icon: ContentModule["icon"]) {
   switch (icon) {
@@ -34,25 +34,75 @@ function resolveIcon(icon: ContentModule["icon"]) {
   }
 }
 
+function toErrorMessage(error: unknown): string {
+  if (error instanceof ApiClientError) {
+    return error.message;
+  }
+  return "请求失败，请稍后重试";
+}
+
+function buildModulesFromLessonPlan(lessonPlan: LessonPlanPayload): ContentModule[] {
+  const modules: ContentModule[] = [
+    { id: "module_lesson_plan", icon: "FileText", title: "教案", description: "完整的教学设计方案", status: "已生成" },
+  ];
+
+  if (lessonPlan.timeline && lessonPlan.timeline.length > 0) {
+    modules.push({ id: "module_timeline", icon: "Presentation", title: "PPT 大纲", description: "根据课堂时间线生成", status: "已生成" });
+  }
+  if (lessonPlan.exercises && lessonPlan.exercises.length > 0) {
+    modules.push({ id: "module_exercise", icon: "ListChecks", title: "练习题", description: "课堂练习与课后作业", status: "已生成" });
+  }
+  if (lessonPlan.board_plan) {
+    modules.push({ id: "module_board", icon: "FileText", title: "板书设计", description: "板书布局与关键内容", status: "已生成" });
+  }
+
+  return modules;
+}
+
+function mergeResultData(courseId: string, topic: string, lessonPlan: LessonPlanPayload, grade: string, subject: string): ResultData {
+  const fallback = createStaticResultData(courseId, topic);
+  fallback.grade = grade;
+  fallback.generatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+  fallback.modules = buildModulesFromLessonPlan(lessonPlan);
+  fallback.lessonPlanPreview = {
+    title: lessonPlan.meta?.topic ? `${grade}${subject}《${lessonPlan.meta.topic}》` : fallback.lessonPlanPreview.title,
+    objectives: lessonPlan.objectives && lessonPlan.objectives.length > 0 ? lessonPlan.objectives : fallback.lessonPlanPreview.objectives,
+    keyPoint: lessonPlan.key_points?.[0] ?? fallback.lessonPlanPreview.keyPoint,
+    difficulty: lessonPlan.difficulty ?? fallback.lessonPlanPreview.difficulty,
+  };
+  return fallback;
+}
+
+function moduleToRegenerateSection(moduleId: string): string | null {
+  switch (moduleId) {
+    case "module_timeline":
+      return "timeline";
+    case "module_exercise":
+      return "exercises";
+    case "module_board":
+      return "board_plan";
+    default:
+      return null;
+  }
+}
+
 export default function ResultsPage() {
   const navigate = useNavigate();
-  const { courseId = "demo" } = useParams();
+  const { courseId = "" } = useParams();
   const [searchParams] = useSearchParams();
-  const topic = searchParams.get("topic") ?? "植物的蒸腾作用";
+  const topic = searchParams.get("topic") ?? "未命名课程";
 
-  const [loading, setLoading] = useState(courseId !== "demo");
+  const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [data, setData] = useState(() => createStaticResultData(courseId, topic));
+  const [regeneratingModuleId, setRegeneratingModuleId] = useState<string | null>(null);
+  const [data, setData] = useState(() => createStaticResultData(courseId || "unknown", topic));
 
   useEffect(() => {
     let cancelled = false;
-    const fallbackData = createStaticResultData(courseId, topic);
-    setData(fallbackData);
-    setErrorText(null);
 
-    if (courseId === "demo") {
-      setLoading(false);
+    if (!courseId) {
+      navigate("/");
       return () => {
         cancelled = true;
       };
@@ -60,26 +110,15 @@ export default function ResultsPage() {
 
     async function loadRealResult() {
       setLoading(true);
+      setErrorText(null);
       try {
         const [course, deliverable] = await Promise.all([getCourse(courseId), getLatestDeliverable(courseId)]);
         if (cancelled) return;
 
-        const lessonPlan = deliverable.lesson_plan;
-        const realData = createStaticResultData(course.id, course.topic);
-        realData.grade = course.grade;
-        realData.generatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
-        realData.modules = buildModulesFromLessonPlan(lessonPlan);
-        realData.lessonPlanPreview = {
-          title: lessonPlan.meta?.topic ? `${course.grade}${course.subject}《${lessonPlan.meta.topic}》` : realData.lessonPlanPreview.title,
-          objectives: lessonPlan.objectives && lessonPlan.objectives.length > 0 ? lessonPlan.objectives : realData.lessonPlanPreview.objectives,
-          keyPoint: lessonPlan.key_points?.[0] ?? realData.lessonPlanPreview.keyPoint,
-          difficulty: lessonPlan.difficulty ?? realData.lessonPlanPreview.difficulty,
-        };
-        setData(realData);
+        setData(mergeResultData(course.id, course.topic, deliverable.lesson_plan, course.grade, course.subject));
       } catch (error) {
         if (cancelled) return;
         setErrorText(toErrorMessage(error));
-        setData(fallbackData);
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -91,7 +130,7 @@ export default function ResultsPage() {
     return () => {
       cancelled = true;
     };
-  }, [courseId, topic]);
+  }, [courseId, navigate, topic]);
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -133,7 +172,7 @@ export default function ResultsPage() {
               type="button"
               className="inline-flex items-center gap-2 rounded-xl bg-white px-6 py-3 font-medium text-blue-700"
               onClick={async () => {
-                if (courseId === "demo") return;
+                if (!courseId) return;
                 setBusy(true);
                 setErrorText(null);
                 try {
@@ -159,6 +198,10 @@ export default function ResultsPage() {
           <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
             {data.modules.map((module) => {
               const Icon = resolveIcon(module.icon);
+              const regenerateSection = moduleToRegenerateSection(module.id);
+              const canRegenerate = Boolean(regenerateSection);
+              const regenerating = regeneratingModuleId === module.id;
+
               return (
                 <article key={module.id} className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm transition hover:shadow-md">
                   <div className="mb-4 flex items-start justify-between">
@@ -176,8 +219,27 @@ export default function ResultsPage() {
                     <button type="button" className="btn-secondary px-3" aria-label="编辑">
                       <Edit2 className="h-4 w-4" />
                     </button>
-                    <button type="button" className="btn-secondary px-3" aria-label="重新生成">
-                      <RefreshCw className="h-4 w-4" />
+                    <button
+                      type="button"
+                      className="btn-secondary px-3"
+                      aria-label="重新生成"
+                      disabled={!courseId || !canRegenerate || regenerating}
+                      onClick={async () => {
+                        if (!courseId || !regenerateSection) return;
+                        setRegeneratingModuleId(module.id);
+                        setErrorText(null);
+                        try {
+                          const refreshed = await regenerateDeliverableSection(courseId, regenerateSection);
+                          const course = await getCourse(courseId);
+                          setData(mergeResultData(course.id, course.topic, refreshed.lesson_plan, course.grade, course.subject));
+                        } catch (error) {
+                          setErrorText(toErrorMessage(error));
+                        } finally {
+                          setRegeneratingModuleId(null);
+                        }
+                      }}
+                    >
+                      <RefreshCw className={`h-4 w-4 ${regenerating ? "animate-spin" : ""}`} />
                     </button>
                     <button type="button" className="rounded-lg bg-blue-100 px-3 text-blue-700" aria-label="下载">
                       <Download className="h-4 w-4" />
@@ -232,29 +294,4 @@ export default function ResultsPage() {
       </main>
     </div>
   );
-}
-
-function buildModulesFromLessonPlan(lessonPlan: LessonPlanPayload): ContentModule[] {
-  const modules: ContentModule[] = [
-    { id: "module_lesson_plan", icon: "FileText", title: "教案", description: "完整的教学设计方案", status: "已生成" },
-  ];
-
-  if (lessonPlan.timeline && lessonPlan.timeline.length > 0) {
-    modules.push({ id: "module_timeline", icon: "Presentation", title: "PPT 大纲", description: "根据课堂时间线生成", status: "已生成" });
-  }
-  if (lessonPlan.exercises && lessonPlan.exercises.length > 0) {
-    modules.push({ id: "module_exercise", icon: "ListChecks", title: "练习题", description: "课堂练习与课后作业", status: "已生成" });
-  }
-  if (lessonPlan.board_plan) {
-    modules.push({ id: "module_board", icon: "FileText", title: "板书设计", description: "板书布局与关键内容", status: "已生成" });
-  }
-
-  return modules;
-}
-
-function toErrorMessage(error: unknown): string {
-  if (error instanceof ApiClientError) {
-    return error.message;
-  }
-  return "请求失败，请稍后重试";
 }

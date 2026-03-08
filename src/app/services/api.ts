@@ -1,17 +1,20 @@
 import type { ApiErrorPayload } from "../types/error";
 import type {
   ChatResponse,
+  CourseListItemResponse,
   ConfirmPlanPayload,
   CourseProjectResponse,
   CreateCoursePayload,
   DeliverableResponse,
   ExportResponse,
   GenerateLessonPlanResponse,
+  MessageListResponse,
   PlanOptionsResponse,
   TaskResponse,
+  UpdateCoursePayload,
 } from "../types/api";
 
-const DEFAULT_API_BASE = "http://localhost:8000/api/v1";
+const DEFAULT_API_BASE = "http://localhost:8008/api/v1";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE).replace(/\/+$/, "");
 
@@ -89,8 +92,19 @@ export function createCourse(payload: CreateCoursePayload): Promise<CourseProjec
   });
 }
 
+export function listCourses(limit = 20): Promise<CourseListItemResponse[]> {
+  return requestJson<CourseListItemResponse[]>(`/courses?limit=${limit}`);
+}
+
 export function getCourse(courseId: string): Promise<CourseProjectResponse> {
   return requestJson<CourseProjectResponse>(`/courses/${courseId}`);
+}
+
+export function updateCourse(courseId: string, payload: UpdateCoursePayload): Promise<CourseProjectResponse> {
+  return requestJson<CourseProjectResponse>(`/courses/${courseId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
 }
 
 export function sendChat(courseId: string, message: string): Promise<ChatResponse> {
@@ -98,6 +112,10 @@ export function sendChat(courseId: string, message: string): Promise<ChatRespons
     method: "POST",
     body: JSON.stringify({ message }),
   });
+}
+
+export function listMessages(courseId: string): Promise<MessageListResponse> {
+  return requestJson<MessageListResponse>(`/courses/${courseId}/messages`);
 }
 
 export function createPlanOptions(courseId: string): Promise<PlanOptionsResponse> {
@@ -125,6 +143,12 @@ export function getTask(taskId: string): Promise<TaskResponse> {
 
 export function getLatestDeliverable(courseId: string): Promise<DeliverableResponse> {
   return requestJson<DeliverableResponse>(`/courses/${courseId}/deliverables/latest`);
+}
+
+export function regenerateDeliverableSection(courseId: string, section: string): Promise<DeliverableResponse> {
+  return requestJson<DeliverableResponse>(`/courses/${courseId}/deliverables/${section}/regenerate`, {
+    method: "POST",
+  });
 }
 
 export function exportCourse(courseId: string, format: "pdf" | "word"): Promise<ExportResponse> {
@@ -161,4 +185,3 @@ function sleep(ms: number): Promise<void> {
     setTimeout(resolve, ms);
   });
 }
-
