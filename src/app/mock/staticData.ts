@@ -1,3 +1,4 @@
+import type { PlanOptionItemResponse } from "../types/api";
 import type { ContentModule, CourseInfo, CourseItem, Deliverable, MaterialNeed, Message, PlanOption, ResultData, WorkspaceData } from "../types/course";
 
 let messageId = 100;
@@ -153,4 +154,46 @@ export function selectedApproachTitle(optionId: string | null): string {
 export function defaultTopicByCourseId(courseId: string): string {
   const found = staticRecentCourses.find((item) => item.id === courseId);
   return found?.name ?? "植物的蒸腾作用";
+}
+
+const optionPreset: Record<string, { description: string; features: string[] }> = {
+  探究式: {
+    description: "通过提问和实验引导学生主动构建知识",
+    features: ["问题驱动学习", "小组探究任务", "课堂复盘总结"],
+  },
+  讲练结合: {
+    description: "讲解与练习穿插，快速巩固核心知识点",
+    features: ["概念讲解清晰", "分层练习巩固", "课堂即时反馈"],
+  },
+  情境任务: {
+    description: "用真实任务情境提升知识迁移能力",
+    features: ["任务化学习流程", "角色化课堂互动", "成果展示复盘"],
+  },
+  游戏互动: {
+    description: "用游戏化活动提升参与感与学习兴趣",
+    features: ["游戏化环节", "节奏明快互动", "过程奖励反馈"],
+  },
+  绘本情境: {
+    description: "借助绘本故事构建沉浸式课堂情境",
+    features: ["绘本导入", "情境化表达", "角色扮演互动"],
+  },
+  操作探究: {
+    description: "通过动手操作强化观察与表达能力",
+    features: ["操作材料任务", "观察记录表达", "同伴协作分享"],
+  },
+};
+
+export function mapPlanOptionsFromApi(items: PlanOptionItemResponse[]): PlanOption[] {
+  return items.map((item, index) => {
+    const preset = optionPreset[item.label] ?? {
+      description: `围绕“${item.label}”组织课程流程`,
+      features: ["学习目标拆解", "课堂互动推进", "阶段反馈复盘"],
+    };
+    return {
+      id: item.id,
+      title: `方案 ${String.fromCharCode(65 + index)}: ${item.label}`,
+      description: preset.description,
+      features: preset.features,
+    };
+  });
 }

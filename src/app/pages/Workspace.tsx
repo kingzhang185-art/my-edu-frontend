@@ -8,10 +8,67 @@ import {
   addClarificationMessages,
   createStaticWorkspaceData,
   defaultTopicByCourseId,
+  mapPlanOptionsFromApi,
   selectedApproachTitle,
   staticRecentCourses,
 } from "../mock/staticData";
-import type { PlanOption, WorkspaceData } from "../types/course";
+import {
+  ApiClientError,
+  confirmPlan,
+  createPlanOptions,
+  generateLessonPlan,
+  getCourse,
+  getLatestDeliverable,
+  pollTaskUntilDone,
+  sendChat,
+} from "../services/api";
+import type { Message, PlanOption, WorkspaceData } from "../types/course";
+
+const pendingGenerationSteps = ["教案设计生成中", "PPT 大纲生成中", "练习题生成中", "板书设计生成中", "教学素材需求拆解中"];
+const successGenerationSteps = [
+  "✓ 教案设计生成完成",
+  "✓ PPT 大纲生成完成",
+  "✓ 练习题生成完成",
+  "✓ 板书设计生成完成",
+  "✓ 教学素材需求拆解完成",
+];
+
+function toDurationLabel(duration: number): string {
+  return `${duration} 分钟`;
+}
+
+function stageToStep(stage: string): number {
+  switch (stage) {
+    case "clarifying":
+      return 1;
+    case "options_ready":
+      return 2;
+    case "plan_confirmed":
+      return 2;
+    case "generating":
+      return 3;
+    case "generated":
+    case "reviewed":
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+function createMessage(payload: Omit<Message, "id" | "timestamp">): Message {
+  return {
+    id: Date.now() + Math.floor(Math.random() * 1000),
+    timestamp: new Date(),
+    ...payload,
+  };
+}
+
+function toErrorMessage(error: unknown): string {
+  if (error instanceof ApiClientError) {
+    return error.message;
+  }
+  return "请求失败，请检查后端服务后重试";
+}
 
 export default function WorkspacePage() {
   const navigate = useNavigate();
@@ -28,10 +85,63 @@ export default function WorkspacePage() {
   const [input, setInput] = useState("");
   const [isTyping, setIsTyping] = useState(false);
   const [isPlanDrawerOpen, setIsPlanDrawerOpen] = useState(false);
+  const [isBootstrapping, setIsBootstrapping] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const isRemoteCourse = resolvedCourseId !== "demo";
+  const [apiEnabled, setApiEnabled] = useState(isRemoteCourse);
 
   useEffect(() => {
-    setData(createStaticWorkspaceData(resolvedCourseId, topicFromQuery || fallbackTopic));
-  }, [resolvedCourseId, topicFromQuery, fallbackTopic]);
+    let cancelled = false;
+    const topic = topicFromQuery || fallbackTopic;
+    setData(createStaticWorkspaceData(resolvedCourseId, topic));
+    setErrorText(null);
+    setApiEnabled(isRemoteCourse);
+
+    if (!isRemoteCourse) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    async function bootstrapRemoteCourse() {
+      setIsBootstrapping(true);
+      try {
+        const course = await getCourse(resolvedCourseId);
+        if (cancelled) return;
+
+        const nextTopic = course.topic || topic;
+        const base = createStaticWorkspaceData(resolvedCourseId, nextTopic);
+        setApiEnabled(true);
+        setData({
+          ...base,
+          options: [],
+          currentStage: stageToStep(course.stage),
+          taskStatus: course.stage === "generating" ? "pending" : course.stage === "reviewed" ? "success" : "idle",
+          generationSteps: course.stage === "reviewed" ? successGenerationSteps : [],
+          courseInfo: {
+            ...base.courseInfo,
+            grade: course.grade,
+            subject: course.subject,
+            duration: toDurationLabel(course.duration),
+          },
+        });
+      } catch (error) {
+        if (cancelled) return;
+        setApiEnabled(false);
+        setErrorText(`${toErrorMessage(error)}，已切换到演示模式`);
+        setData(createStaticWorkspaceData("demo", topic));
+      } finally {
+        if (!cancelled) {
+          setIsBootstrapping(false);
+        }
+      }
+    }
+
+    void bootstrapRemoteCourse();
+    return () => {
+      cancelled = true;
+    };
+  }, [fallbackTopic, isRemoteCourse, resolvedCourseId, topicFromQuery]);
 
   const selectedOption = useMemo(
     () => data.options.find((item) => item.id === data.selectedOptionId) ?? null,
@@ -40,70 +150,181 @@ export default function WorkspacePage() {
 
   const handleSend = async () => {
     if (!input.trim()) return;
+    const normalizedInput = input.trim();
+    const userMessage = createMessage({ type: "user", content: normalizedInput });
+
     setIsTyping(true);
+    setErrorText(null);
+    setInput("");
+    setData((prev) => ({
+      ...prev,
+      currentStage: Math.max(prev.currentStage, 1),
+      messages: [...prev.messages, userMessage],
+    }));
 
-    setData((prev) => {
-      const nextMessages = [
-        ...prev.messages,
-        { id: Date.now(), type: "user" as const, content: input.trim(), timestamp: new Date() },
-      ];
-
-      return {
+    if (!apiEnabled) {
+      setData((prev) => ({
         ...prev,
         currentStage: Math.max(prev.currentStage, 1),
-        messages: addClarificationMessages(nextMessages),
-      };
-    });
+        messages: addClarificationMessages(prev.messages),
+      }));
+      setIsTyping(false);
+      return;
+    }
 
-    setInput("");
-    setIsTyping(false);
+    try {
+      const chat = await sendChat(resolvedCourseId, normalizedInput);
+      setData((prev) => ({
+        ...prev,
+        currentStage: Math.max(prev.currentStage, 1),
+        messages: [
+          ...prev.messages,
+          createMessage({ type: "ai", content: chat.assistant_reply }),
+          ...(chat.next_question ? [createMessage({ type: "ai", content: chat.next_question })] : []),
+        ],
+      }));
+
+      if (data.options.length === 0) {
+        const optionsResponse = await createPlanOptions(resolvedCourseId);
+        const options = mapPlanOptionsFromApi(optionsResponse.items);
+        setData((prev) => ({
+          ...prev,
+          options,
+          currentStage: Math.max(prev.currentStage, 2),
+          messages: [
+            ...prev.messages,
+            createMessage({
+              type: "options",
+              content: "请选择一个方案",
+              options,
+            }),
+          ],
+        }));
+      }
+    } catch (error) {
+      setErrorText(toErrorMessage(error));
+      setData((prev) => ({
+        ...prev,
+        messages: [...prev.messages, createMessage({ type: "ai", content: "接口调用失败，您可以继续在演示模式下体验。", })],
+      }));
+    } finally {
+      setIsTyping(false);
+    }
   };
 
   const handleSelectOption = async (option: PlanOption) => {
-    setData((prev) => ({
-      ...prev,
-      selectedOptionId: option.id,
-      currentStage: Math.max(prev.currentStage, 2),
-      courseInfo: {
-        ...prev.courseInfo,
-        approach: selectedApproachTitle(option.id),
-      },
-      messages: [
-        ...prev.messages,
-        {
-          id: Date.now(),
-          type: "user",
-          content: `我选择 ${option.title}`,
-          timestamp: new Date(),
+    if (!apiEnabled) {
+      setData((prev) => ({
+        ...prev,
+        selectedOptionId: option.id,
+        currentStage: Math.max(prev.currentStage, 2),
+        courseInfo: {
+          ...prev.courseInfo,
+          approach: selectedApproachTitle(option.id),
         },
-      ],
-    }));
+        messages: [
+          ...prev.messages,
+          {
+            id: Date.now(),
+            type: "user",
+            content: `我选择 ${option.title}`,
+            timestamp: new Date(),
+          },
+        ],
+      }));
+      return;
+    }
+
+    setErrorText(null);
+    try {
+      const updatedCourse = await confirmPlan(resolvedCourseId, { option_id: option.id });
+      setData((prev) => ({
+        ...prev,
+        selectedOptionId: option.id,
+        currentStage: Math.max(prev.currentStage, 2),
+        courseInfo: {
+          ...prev.courseInfo,
+          approach: option.title,
+          grade: updatedCourse.grade,
+          subject: updatedCourse.subject,
+          duration: toDurationLabel(updatedCourse.duration),
+        },
+        messages: [
+          ...prev.messages,
+          createMessage({ type: "user", content: `我选择 ${option.title}` }),
+        ],
+      }));
+    } catch (error) {
+      setErrorText(toErrorMessage(error));
+    }
   };
 
   const handleConfirmGenerate = async () => {
     if (!data.selectedOptionId) return;
 
+    if (!apiEnabled) {
+      setData((prev) => ({
+        ...prev,
+        taskStatus: "success",
+        currentStage: 4,
+        generationSteps: successGenerationSteps,
+        messages: [
+          ...prev.messages,
+          {
+            id: Date.now(),
+            type: "ai",
+            content: "太好了！我将基于这个方案为您生成完整的教学内容，已全部完成。",
+            timestamp: new Date(),
+          },
+        ],
+      }));
+      return;
+    }
+
     setData((prev) => ({
       ...prev,
-      taskStatus: "success",
-      currentStage: 4,
-      generationSteps: [
-        "✓ 教案设计生成完成",
-        "✓ PPT 大纲生成完成",
-        "✓ 练习题生成完成",
-        "✓ 板书设计生成完成",
-        "✓ 教学素材需求拆解完成",
-      ],
-      messages: [
-        ...prev.messages,
-        {
-          id: Date.now(),
-          type: "ai",
-          content: "太好了！我将基于这个方案为您生成完整的教学内容，已全部完成。",
-          timestamp: new Date(),
-        },
-      ],
+      taskStatus: "pending",
+      currentStage: 3,
+      generationSteps: pendingGenerationSteps,
     }));
+    setErrorText(null);
+
+    try {
+      const started = await generateLessonPlan(resolvedCourseId);
+      const task = await pollTaskUntilDone(started.task_id, { timeoutMs: 60_000, intervalMs: 1_000 });
+
+      if (task.status === "success") {
+        await getLatestDeliverable(resolvedCourseId);
+        setData((prev) => ({
+          ...prev,
+          taskStatus: "success",
+          currentStage: 4,
+          generationSteps: successGenerationSteps,
+          messages: [
+            ...prev.messages,
+            createMessage({ type: "ai", content: "已完成生成并通过质检，您现在可以查看结果并导出。" }),
+          ],
+        }));
+        return;
+      }
+
+      setData((prev) => ({
+        ...prev,
+        taskStatus: "idle",
+        generationSteps: [],
+        messages: [
+          ...prev.messages,
+          createMessage({ type: "ai", content: "生成任务失败，请调整方案后重试。" }),
+        ],
+      }));
+    } catch (error) {
+      setErrorText(toErrorMessage(error));
+      setData((prev) => ({
+        ...prev,
+        taskStatus: "idle",
+        generationSteps: [],
+      }));
+    }
   };
 
   const handleOpenCourse = async (id: string) => {
@@ -111,7 +332,13 @@ export default function WorkspacePage() {
       navigate("/");
       return;
     }
+
     const nextTopic = defaultTopicByCourseId(id);
+    if (id.startsWith("course_")) {
+      navigate(`/workspace/demo?topic=${encodeURIComponent(nextTopic)}`);
+      return;
+    }
+
     navigate(`/workspace/${id}?topic=${encodeURIComponent(nextTopic)}`);
   };
 
@@ -168,21 +395,29 @@ export default function WorkspacePage() {
           <Sidebar courses={staticRecentCourses} onOpenCourse={handleOpenCourse} />
         </div>
 
-        <ChatPanel
-          currentStage={data.currentStage}
-          messages={data.messages}
-          taskStatus={data.taskStatus}
-          generationSteps={data.generationSteps}
-          input={input}
-          selectedOptionId={data.selectedOptionId}
-          isTyping={isTyping}
-          hasTopic={Boolean(data.topic)}
-          onInputChange={setInput}
-          onSend={handleSend}
-          onSelectOption={handleSelectOption}
-          onConfirmGenerate={handleConfirmGenerate}
-          onContinueDiscuss={() => setInput("我想继续细化这个方案")}
-        />
+        <div className="flex min-w-0 flex-1 flex-col">
+          {isBootstrapping && (
+            <div className="border-b border-blue-100 bg-blue-50 px-6 py-2 text-sm text-blue-700">正在同步课程数据...</div>
+          )}
+          {errorText && (
+            <div className="border-b border-amber-200 bg-amber-50 px-6 py-2 text-sm text-amber-700">{errorText}</div>
+          )}
+          <ChatPanel
+            currentStage={data.currentStage}
+            messages={data.messages}
+            taskStatus={data.taskStatus}
+            generationSteps={data.generationSteps}
+            input={input}
+            selectedOptionId={data.selectedOptionId}
+            isTyping={isTyping}
+            hasTopic={Boolean(data.topic)}
+            onInputChange={setInput}
+            onSend={handleSend}
+            onSelectOption={handleSelectOption}
+            onConfirmGenerate={handleConfirmGenerate}
+            onContinueDiscuss={() => setInput("我想继续细化这个方案")}
+          />
+        </div>
 
         <div className="hidden lg:block">
           <PlanPanel

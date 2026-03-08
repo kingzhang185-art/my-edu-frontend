@@ -12,9 +12,11 @@ import {
   Share2,
   Video,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { createStaticResultData } from "../mock/staticData";
+import { ApiClientError, exportCourse, getCourse, getLatestDeliverable } from "../services/api";
+import type { LessonPlanPayload } from "../types/api";
 import type { ContentModule } from "../types/course";
 
 function resolveIcon(icon: ContentModule["icon"]) {
@@ -38,8 +40,58 @@ export default function ResultsPage() {
   const [searchParams] = useSearchParams();
   const topic = searchParams.get("topic") ?? "植物的蒸腾作用";
 
+  const [loading, setLoading] = useState(courseId !== "demo");
+  const [errorText, setErrorText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const data = useMemo(() => createStaticResultData(courseId, topic), [courseId, topic]);
+  const [data, setData] = useState(() => createStaticResultData(courseId, topic));
+
+  useEffect(() => {
+    let cancelled = false;
+    const fallbackData = createStaticResultData(courseId, topic);
+    setData(fallbackData);
+    setErrorText(null);
+
+    if (courseId === "demo") {
+      setLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    async function loadRealResult() {
+      setLoading(true);
+      try {
+        const [course, deliverable] = await Promise.all([getCourse(courseId), getLatestDeliverable(courseId)]);
+        if (cancelled) return;
+
+        const lessonPlan = deliverable.lesson_plan;
+        const realData = createStaticResultData(course.id, course.topic);
+        realData.grade = course.grade;
+        realData.generatedAt = new Date().toLocaleString("zh-CN", { hour12: false });
+        realData.modules = buildModulesFromLessonPlan(lessonPlan);
+        realData.lessonPlanPreview = {
+          title: lessonPlan.meta?.topic ? `${course.grade}${course.subject}《${lessonPlan.meta.topic}》` : realData.lessonPlanPreview.title,
+          objectives: lessonPlan.objectives && lessonPlan.objectives.length > 0 ? lessonPlan.objectives : realData.lessonPlanPreview.objectives,
+          keyPoint: lessonPlan.key_points?.[0] ?? realData.lessonPlanPreview.keyPoint,
+          difficulty: lessonPlan.difficulty ?? realData.lessonPlanPreview.difficulty,
+        };
+        setData(realData);
+      } catch (error) {
+        if (cancelled) return;
+        setErrorText(toErrorMessage(error));
+        setData(fallbackData);
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void loadRealResult();
+    return () => {
+      cancelled = true;
+    };
+  }, [courseId, topic]);
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -64,6 +116,13 @@ export default function ResultsPage() {
       </header>
 
       <main className="mx-auto max-w-7xl px-6 py-8">
+        {loading && (
+          <div className="mb-6 rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-700">正在加载最新生成内容...</div>
+        )}
+        {errorText && (
+          <div className="mb-6 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">{errorText}</div>
+        )}
+
         <section className="mb-8 rounded-2xl bg-gradient-to-r from-blue-500 to-purple-600 p-8 text-white">
           <h2 className="text-2xl font-semibold">课程包已生成完成 🎉</h2>
           <p className="mt-3 max-w-2xl text-blue-50">
@@ -74,9 +133,17 @@ export default function ResultsPage() {
               type="button"
               className="inline-flex items-center gap-2 rounded-xl bg-white px-6 py-3 font-medium text-blue-700"
               onClick={async () => {
+                if (courseId === "demo") return;
                 setBusy(true);
-                await Promise.resolve();
-                setBusy(false);
+                setErrorText(null);
+                try {
+                  const exported = await exportCourse(courseId, "pdf");
+                  window.open(exported.download_url, "_blank", "noopener,noreferrer");
+                } catch (error) {
+                  setErrorText(toErrorMessage(error));
+                } finally {
+                  setBusy(false);
+                }
               }}
             >
               <Download className="h-4 w-4" /> {busy ? "导出中..." : "导出完整课程包"}
@@ -165,4 +232,29 @@ export default function ResultsPage() {
       </main>
     </div>
   );
+}
+
+function buildModulesFromLessonPlan(lessonPlan: LessonPlanPayload): ContentModule[] {
+  const modules: ContentModule[] = [
+    { id: "module_lesson_plan", icon: "FileText", title: "教案", description: "完整的教学设计方案", status: "已生成" },
+  ];
+
+  if (lessonPlan.timeline && lessonPlan.timeline.length > 0) {
+    modules.push({ id: "module_timeline", icon: "Presentation", title: "PPT 大纲", description: "根据课堂时间线生成", status: "已生成" });
+  }
+  if (lessonPlan.exercises && lessonPlan.exercises.length > 0) {
+    modules.push({ id: "module_exercise", icon: "ListChecks", title: "练习题", description: "课堂练习与课后作业", status: "已生成" });
+  }
+  if (lessonPlan.board_plan) {
+    modules.push({ id: "module_board", icon: "FileText", title: "板书设计", description: "板书布局与关键内容", status: "已生成" });
+  }
+
+  return modules;
+}
+
+function toErrorMessage(error: unknown): string {
+  if (error instanceof ApiClientError) {
+    return error.message;
+  }
+  return "请求失败，请稍后重试";
 }

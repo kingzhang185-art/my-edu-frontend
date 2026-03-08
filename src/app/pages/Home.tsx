@@ -1,6 +1,7 @@
 import { BookOpen, Layers3, Sparkles, Zap } from "lucide-react";
 import { FormEvent, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { createCourse } from "../services/api";
 
 const quickTopics = ["学科辅导", "幼儿启蒙", "素质教育", "语言培训", "职业教育"];
 
@@ -59,6 +60,7 @@ export default function HomePage() {
   const navigate = useNavigate();
   const [topic, setTopic] = useState("");
   const [loading, setLoading] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
 
   const placeholder = useMemo(() => placeholders[new Date().getSeconds() % placeholders.length], []);
 
@@ -66,8 +68,23 @@ export default function HomePage() {
     event?.preventDefault();
     if (!topic.trim() || loading) return;
     setLoading(true);
-    navigate(`/workspace/demo?topic=${encodeURIComponent(topic.trim())}`);
-    setLoading(false);
+    setErrorText(null);
+    const normalizedTopic = topic.trim();
+
+    try {
+      const created = await createCourse({
+        topic: normalizedTopic,
+        subject: "科学",
+        grade: "小学四年级",
+        duration: 40,
+      });
+      navigate(`/workspace/${created.id}?topic=${encodeURIComponent(normalizedTopic)}`);
+    } catch {
+      setErrorText("后端暂不可用，已切换到演示模式");
+      navigate(`/workspace/demo?topic=${encodeURIComponent(normalizedTopic)}`);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -133,6 +150,7 @@ export default function HomePage() {
                 查看示例课程
               </button>
             </div>
+            {errorText && <p className="mt-3 text-sm text-amber-700">{errorText}</p>}
           </form>
         </section>
 
